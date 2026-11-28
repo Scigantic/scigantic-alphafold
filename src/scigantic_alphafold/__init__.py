@@ -6,7 +6,8 @@
     path = af.download("P69905", "structures", fmt="pdb")
 
 The bytes come straight from EBI's public bulk tars; a prebuilt offset index says where
-each structure sits. Importing this package touches neither the network nor the disk:
+each structure sits. An accession outside the bulk set falls back to EBI's per-file endpoint
+(switch it off with ``fallback=False`` or ``SCIGANTIC_ALPHAFOLD_PER_FILE_FALLBACK=0``). Importing this package touches neither the network nor the disk:
 the index is located and opened on the first call that needs it.
 """
 
@@ -21,10 +22,11 @@ from ._errors import (
     IndexSchemaError,
     IndexUnavailableError,
     InvalidIdError,
+    NotFoundError,
     NotInBulkSetError,
     StaleIndexError,
 )
-from ._fetch import download, fetch, fetch_bytes, fetch_many
+from ._fetch import confidence, download, fetch, fetch_bytes, fetch_many, pae
 from ._index import Member, Tar, entries, has, index_info, locate, refresh_index, tars
 from ._version import __version__
 
@@ -38,10 +40,12 @@ __all__ = [
     "IndexUnavailableError",
     "InvalidIdError",
     "Member",
+    "NotFoundError",
     "NotInBulkSetError",
     "StaleIndexError",
     "Tar",
     "__version__",
+    "confidence",
     "download",
     "entries",
     "fetch",
@@ -51,6 +55,7 @@ __all__ = [
     "index_info",
     "locate",
     "metadata",
+    "pae",
     "proteomes",
     "refresh_index",
     "tars",

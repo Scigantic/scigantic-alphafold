@@ -83,7 +83,7 @@ def test_not_in_bulk_set_makes_no_request(afdb: Afdb) -> None:
     with pytest.raises(af.NotInBulkSetError, match="not in any AlphaFold DB v6 bulk tar") as caught:
         af.fetch("A0A999ZZZ9")
     assert "Swiss-Prot plus 46 proteome" in str(caught.value)
-    assert "per-file endpoint is not used" in str(caught.value)
+    assert "fallback is off" in str(caught.value)
     with pytest.raises(af.NotInBulkSetError, match="only as cif, not as pdb"):
         af.fetch("P11111", fmt="pdb")
     assert afdb.server.requests == []

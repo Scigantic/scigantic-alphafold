@@ -15,6 +15,10 @@ What a read checks, in order:
 
 Retries: up to four attempts with exponential backoff, on timeouts, dropped connections
 and 5xx answers only. A 4xx answer is never retried.
+
+An accession that is in no bulk tar is not an error by default: it is read from EBI's
+per-file endpoint instead (see ``_perfile``), unless ``fallback=False`` or the
+``SCIGANTIC_ALPHAFOLD_PER_FILE_FALLBACK=0`` environment variable says otherwise.
 """
 
 from __future__ import annotations
@@ -33,9 +37,10 @@ from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from email.message import Message
 from pathlib import Path
+from typing import Any
 
-from . import _index
-from ._errors import FetchError, FetchManyError, StaleIndexError
+from . import _index, _perfile
+from ._errors import FetchError, FetchManyError, NotInBulkSetError, StaleIndexError
 from ._index import Index, Member, Tar
 from ._version import USER_AGENT
 
@@ -188,13 +193,31 @@ def read_member(member: Member, tar: Tar, *, timeout: float = DEFAULT_TIMEOUT) -
     raise FetchError(f"Gave up on {member.url} after {_MAX_ATTEMPTS} attempts: {failure}")
 
 
-def _read(index: Index, id: str, fmt: str | None, timeout: float) -> tuple[Member, bytes, bytes]:
-    member = index.resolve(id, fmt)
+class _Read:
+    """What a read produced: the file stem (``AF-P69905-F1-model_v6``), format, gzip bytes, text."""
+
+    __slots__ = ("stem", "fmt", "raw", "text")
+
+    def __init__(self, stem: str, fmt: str, raw: bytes, text: bytes) -> None:
+        self.stem, self.fmt, self.raw, self.text = stem, fmt, raw, text
+
+
+def _read(index: Index, id: str, fmt: str | None, timeout: float, fallback: bool | None = None) -> _Read:
+    try:
+        member = index.resolve(id, fmt)
+    except NotInBulkSetError:
+        if not _perfile.enabled(fallback):
+            raise
+        wanted = index._wanted(id, fmt)[1] or "cif"
+        got = _perfile.structure(id, wanted, timeout)
+        # The per-file endpoint does not gzip; fetch_bytes still returns gzip, as for bulk reads.
+        return _Read(got.stem, got.fmt, gzip.compress(got.text, mtime=0), got.text)
     raw, text = read_member(member, index.tar(member.tar), timeout=timeout)
-    return member, raw, text
+    version = index.meta().get("afdb_version", "6")
+    return _Read(f"{member.entry_id}-model_v{version}", member.fmt, raw, text)
 
 
-def fetch(id: str, fmt: str | None = None, *, timeout: float = DEFAULT_TIMEOUT) -> str:
+def fetch(id: str, fmt: str | None = None, *, timeout: float = DEFAULT_TIMEOUT, fallback: bool | None = None) -> str:
     """The structure file as text (mmCIF by default, ``fmt="pdb"`` for PDB).
 
     ``fmt`` left out means ``"cif"``, unless ``id`` is a file name with an extension
@@ -205,17 +228,27 @@ def fetch(id: str, fmt: str | None = None, *, timeout: float = DEFAULT_TIMEOUT) 
     ``id`` is a UniProt accession (``P69905``), an isoform accession (``P12345-2``) or an
     entry id (``AF-P69905-F1``), in any letter case. A bare accession means its single
     ``F1`` entry; :class:`AmbiguousEntryError` lists the candidates when there are several
-    fragments. :class:`NotInBulkSetError` when the accession is not in the bulk tars.
+    fragments.
+
+    An accession that is in no bulk tar is read from EBI's per-file endpoint instead
+    (the file URL comes from the prediction API, at most about one request per second,
+    two requests per structure), and :class:`NotFoundError` is raised when AlphaFold DB
+    has no such prediction. ``fallback=False`` (or the environment variable
+    ``SCIGANTIC_ALPHAFOLD_PER_FILE_FALLBACK=0``) turns that off, and then
+    :class:`NotInBulkSetError` is raised without any request. ``fallback=True`` overrides
+    the environment variable. The per-file copy can be a different model version than
+    the bulk set's v6.
     """
-    return _read(_index.get_index(), id, fmt, timeout)[2].decode("utf-8")
+    return _read(_index.get_index(), id, fmt, timeout, fallback).text.decode("utf-8")
 
 
-def fetch_bytes(id: str, fmt: str | None = None, *, timeout: float = DEFAULT_TIMEOUT) -> bytes:
+def fetch_bytes(id: str, fmt: str | None = None, *, timeout: float = DEFAULT_TIMEOUT, fallback: bool | None = None) -> bytes:
     """The ``.cif.gz`` or ``.pdb.gz`` exactly as stored in the tar (checked to gunzip).
 
-    ``fmt`` follows the same rule as in :func:`fetch`.
+    ``fmt`` and ``fallback`` follow the same rules as in :func:`fetch`. The per-file
+    endpoint serves plain files, so a fallback result is gzipped here (mtime 0).
     """
-    return _read(_index.get_index(), id, fmt, timeout)[1]
+    return _read(_index.get_index(), id, fmt, timeout, fallback).raw
 
 
 def download(
@@ -225,6 +258,7 @@ def download(
     decompress: bool = True,
     *,
     timeout: float = DEFAULT_TIMEOUT,
+    fallback: bool | None = None,
 ) -> Path:
     """Write ``AF-<accession>-F1-model_v6.cif`` (``.cif.gz`` with ``decompress=False``) and return its path.
 
@@ -232,11 +266,12 @@ def download(
     a reader never sees a partial file. ``out_dir`` is created if it does not exist.
     ``fmt`` follows the same rule as in :func:`fetch`. The file name is built from the
     entry id and version in the index, both checked to be plain (no path separators).
+    ``fallback`` follows :func:`fetch`; a file read from the per-file endpoint is named as
+    EBI names it (``AF-0000000365776990-model_v1.cif`` for some entries).
     """
-    index = _index.get_index()
-    member, raw, text = _read(index, id, fmt, timeout)
-    version = index.meta().get("afdb_version", "6")
-    name = f"{member.entry_id}-model_v{version}.{member.fmt}" + ("" if decompress else ".gz")
+    got = _read(_index.get_index(), id, fmt, timeout, fallback)
+    text, raw = got.text, got.raw
+    name = f"{got.stem}.{got.fmt}" + ("" if decompress else ".gz")
     folder = Path(out_dir)
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / name
@@ -262,6 +297,7 @@ def fetch_many(
     *,
     on_error: str = "raise",
     timeout: float = DEFAULT_TIMEOUT,
+    fallback: bool | None = None,
 ) -> dict[str, str]:
     """Fetch several structures in parallel. Returns ``{id as given: text}``.
 
@@ -273,7 +309,9 @@ def fetch_many(
       would have, and its ``.errors`` maps each failed id to its exception.
     * ``on_error="skip"`` returns only the successes.
 
-    ``workers`` is the number of simultaneous connections (default 4).
+    ``workers`` is the number of simultaneous connections (default 4) for bulk reads.
+    Ids that fall back to the per-file endpoint (see :func:`fetch`) share one global
+    pace of about one request per second, whatever ``workers`` is.
     """
     if on_error not in ("raise", "skip"):
         raise ValueError(f"on_error must be 'raise' or 'skip', got {on_error!r}")
@@ -286,7 +324,7 @@ def fetch_many(
 
     def one(id: str) -> str | Exception:
         try:
-            return _read(index, id, fmt, timeout)[2].decode("utf-8")
+            return _read(index, id, fmt, timeout, fallback).text.decode("utf-8")
         except Exception as exc:
             return exc
 
@@ -302,3 +340,31 @@ def fetch_many(
     if errors and on_error == "raise":
         raise FetchManyError(results, errors)
     return results
+
+
+def _document(id: str, key: str, what: str, timeout: float, fallback: bool | None) -> Any:
+    if not _perfile.enabled(fallback):
+        raise FetchError(
+            f"The {what} exists only on EBI's per-file endpoint, which is switched off "
+            f"(fallback=False or {_perfile.ENV_FALLBACK}=0)."
+        )
+    return _perfile.document(id, key, what, timeout)
+
+
+def pae(id: str, *, timeout: float = DEFAULT_TIMEOUT, fallback: bool | None = None) -> Any:
+    """The predicted aligned error file of an entry, parsed: a list holding one dict.
+
+    The bulk tars have no PAE, so this always reads EBI's per-file endpoint (URL from the
+    prediction API, same pacing and retries as the fallback in :func:`fetch`). ``id`` takes
+    the forms :func:`fetch` takes; a bare accession must have one entry, otherwise
+    :class:`AmbiguousEntryError` lists them. :class:`NotFoundError` when there is no
+    prediction or no PAE file. ``fallback=False`` (or the environment variable) refuses to
+    make the requests and raises :class:`FetchError`.
+    """
+    return _document(id, "paeDocUrl", "PAE file", timeout, fallback)
+
+
+def confidence(id: str, *, timeout: float = DEFAULT_TIMEOUT, fallback: bool | None = None) -> Any:
+    """The per-residue confidence (pLDDT) file of an entry, parsed: a dict with ``residueNumber``,
+    ``confidenceScore`` and ``confidenceCategory``. Same source and rules as :func:`pae`."""
+    return _document(id, "plddtDocUrl", "confidence file", timeout, fallback)

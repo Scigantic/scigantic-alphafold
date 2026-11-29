@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import gzip
 import io
+import json
 import os
 import sqlite3
 import tarfile
@@ -21,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from scigantic_alphafold import _fetch, _index
+from scigantic_alphafold import _api, _fetch, _index, _perfile
 
 PROTEOME_TAR = "UP000000001_1_TEST_v6.tar"
 SWISSPROT_TAR = "swissprot_cif_v6.tar"
@@ -125,7 +126,7 @@ class Handler(BaseHTTPRequestHandler):
         if srv.delay:
             threading.Event().wait(srv.delay)
         if forced is not None:
-            self._reply(forced, {"Content-Length": "0"})
+            self._reply(forced, {"Content-Length": "0", **srv.forced_headers.get(path, {})})
             return
         if path in srv.huge:
             self._send_huge(srv.huge[path])
@@ -180,6 +181,7 @@ class RangeServer(ThreadingHTTPServer):
         self.ignore_range: set[str] = set()
         self.truncate: set[str] = set()
         self.fail_first: dict[str, list[int]] = {}
+        self.forced_headers: dict[str, dict[str, str]] = {}
         self.huge: dict[str, int] = {}
         self.huge_sent: list[int] = []
         self.huge_done = threading.Event()
@@ -207,6 +209,27 @@ class Afdb:
     where: dict[str, dict[tuple[str, str], tuple[int, int]]]
     monkeypatch: pytest.MonkeyPatch
     sleeps: list[float] = field(default_factory=list)
+
+    def add_prediction(self, qualifier: str, entry_id: str, stem: str | None = None, *, version: int = 6, **extra: str | None) -> None:
+        """Serve a prediction API record and its per-file files, like EBI does for an accession outside the bulk set."""
+        stem = stem or entry_id
+        base = self.server.base + "/files/"
+        record = {
+            "entryId": entry_id,
+            "uniprotAccession": qualifier.split("-")[0],
+            "latestVersion": version,
+            "cifUrl": f"{base}{stem}-model_v{version}.cif",
+            "pdbUrl": f"{base}{stem}-model_v{version}.pdb",
+            "paeDocUrl": f"{base}{stem}-predicted_aligned_error_v{version}.json",
+            "plddtDocUrl": f"{base}{stem}-confidence_v{version}.json",
+            **extra,
+        }
+        record = {k: v for k, v in record.items() if v is not None}
+        self.server.files[f"/api/prediction/{qualifier}"] = json.dumps([record]).encode()
+        self.server.files[f"/files/{stem}-model_v{version}.cif"] = structure_text(entry_id, "cif", "per-file").encode()
+        self.server.files[f"/files/{stem}-model_v{version}.pdb"] = structure_text(entry_id, "pdb", "per-file").encode()
+        self.server.files[f"/files/{stem}-predicted_aligned_error_v{version}.json"] = b'[{"predicted_aligned_error": [[0, 1], [1, 0]], "max_predicted_aligned_error": 31.75}]'
+        self.server.files[f"/files/{stem}-confidence_v{version}.json"] = b'{"residueNumber": [1, 2], "confidenceScore": [90.5, 71.0], "confidenceCategory": ["D", "C"]}'
 
     def tar_path(self, name: str) -> str:
         return f"/v6/{name}"
@@ -299,6 +322,12 @@ def afdb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Afdb]:
     monkeypatch.setattr(_index, "_sleep", lambda seconds: None)
     monkeypatch.setenv(_index.ENV_INDEX, str(db.index_path))
     monkeypatch.setattr(_fetch, "_sleep", db.sleeps.append)
+    # The per-file fallback is off unless a test turns it on, so the bulk tests stay offline.
+    monkeypatch.setenv(_perfile.ENV_FALLBACK, "0")
+    monkeypatch.setattr(_perfile, "_sleep", db.sleeps.append)
+    monkeypatch.setattr(_perfile, "_last_request", float("-inf"))
+    monkeypatch.setattr(_perfile, "_not_before", float("-inf"))
+    monkeypatch.setattr(_api, "API_BASE_URL", server.base + "/api")
     _index.reset()
     try:
         yield db

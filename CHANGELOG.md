@@ -2,6 +2,20 @@
 
 All notable changes to this project are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- Per-file fallback. `fetch`, `fetch_bytes`, `download` and `fetch_many` now read an accession that is in no bulk tar from EBI's per-file endpoint (`https://alphafold.ebi.ac.uk/files/`) instead of raising `NotInBulkSetError`. The file URL comes from the prediction API (`cifUrl`, `pdbUrl`), never from a guessed name, so entries named differently from `AF-<accession>-F1-model_v6` work and `download` names the file as EBI does. Requests carry the library's honest User-Agent, are paced at one per second across threads, honor `Retry-After` on 429 and 503, and retry timeouts and 5xx like the bulk reader. A 403 is reported, not worked around.
+- `NotFoundError`, a subclass of `NotInBulkSetError`, for an accession or file that EBI answers 404 for.
+- `pae(id)` and `confidence(id)`: the predicted aligned error and per-residue confidence JSON, parsed, from the per-file endpoint.
+- A `fallback=` keyword on those functions, the `SCIGANTIC_ALPHAFOLD_PER_FILE_FALLBACK` environment variable (`0`, `false`, `no` or `off` disables) and `scigantic-alphafold get --no-fallback` to switch the fallback off.
+
+### Changed
+
+- The fallback is on by default, so `fetch` of an accession outside the bulk set now makes network requests where 0.1 failed offline with `NotInBulkSetError`. Set `SCIGANTIC_ALPHAFOLD_PER_FILE_FALLBACK=0` to keep the old behavior. The text of the `NotInBulkSetError` message changed.
+- README: the per-file 403 seen on 2026-11-20 was, on 2026-11-28, a User-Agent block (403 for curl's default User-Agent, 200 for a descriptive one), not confirmed policy. The library no longer says it avoids the endpoint.
+
 ## 0.1.3 - 2026-11-22
 
 - Removes a comma from a project URL label. PyPI rejected the 0.1.2 upload because of it, so 0.1.2 was never published.

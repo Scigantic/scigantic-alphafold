@@ -132,9 +132,10 @@ _ENTRY_RE = re.compile(r"^AF-(?P<acc>[A-Z0-9]+)(?:-(?P<iso>[0-9]+))?-F(?P<frag>[
 
 _BULK_SET = (
     "The AlphaFold DB v6 bulk set is Swiss-Prot plus 46 proteome tars (16 model organisms "
-    "and 30 global health organisms), not the whole database. This library reads only those "
-    "tars; EBI's per-file endpoint is not used. A cached index never expires and EBI can add "
-    "tars, so if yours is old, refresh_index() is worth trying."
+    "and 30 global health organisms), not the whole database. Bulk reads use only those "
+    "tars; fetch, fetch_bytes, download and fetch_many fall back to EBI's per-file endpoint for "
+    "other accessions unless the fallback is off (fallback=False or SCIGANTIC_ALPHAFOLD_PER_FILE_FALLBACK=0). "
+    "A cached index never expires and EBI can add tars, so if yours is old, refresh_index() is worth trying."
 )
 
 

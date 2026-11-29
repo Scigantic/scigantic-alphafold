@@ -46,7 +46,7 @@ def test_import_touches_neither_network_nor_cache(tmp_path: Path) -> None:
 def test_public_api_surface() -> None:
     contract = {
         "fetch", "fetch_bytes", "download", "fetch_many", "locate", "has", "entries", "tars",
-        "index_info", "refresh_index", "metadata", "proteomes",
+        "index_info", "refresh_index", "metadata", "proteomes", "pae", "confidence",
     }  # fmt: skip
     extras = {"__version__", "Member", "Tar"}
     errors = {name for name in af.__all__ if name.endswith("Error")}
@@ -192,7 +192,7 @@ def test_not_in_bulk_set_message(afdb: Afdb) -> None:
     message = str(caught.value)
     assert "A0A999ZZZ9" in message
     assert "Swiss-Prot plus 46 proteome" in message
-    assert "per-file endpoint is not used" in message
+    assert "fallback is off" in message
     assert isinstance(caught.value, LookupError)
     assert af.locate("A0A999ZZZ9") == []
     assert not af.has("A0A999ZZZ9")

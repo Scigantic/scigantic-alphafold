@@ -23,6 +23,17 @@ class NotInBulkSetError(AlphaFoldError, LookupError):
     """The accession or entry is not in any AlphaFold DB v6 bulk tar."""
 
 
+class NotFoundError(NotInBulkSetError):
+    """EBI has no such prediction: the prediction API or the per-file endpoint answered 404.
+
+    Raised by the per-file fallback, and by ``pae()`` and ``confidence()``. It derives
+    from :class:`NotInBulkSetError`, because an accession that AlphaFold DB does not hold
+    is also not in the bulk set: code that already catches ``NotInBulkSetError`` keeps
+    working. Catch ``NotFoundError`` first to tell "not in AlphaFold DB at all" from
+    "not in the bulk set (and the fallback is switched off)".
+    """
+
+
 class AmbiguousEntryError(AlphaFoldError, LookupError):
     """A bare accession has several entries and none is the single canonical one.
 

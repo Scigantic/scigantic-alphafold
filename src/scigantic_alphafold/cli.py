@@ -23,9 +23,9 @@ def _get(args: argparse.Namespace) -> int:
     for id in args.ids:
         try:
             if args.stdout:
-                sys.stdout.write(_fetch.fetch(id, args.format))
+                sys.stdout.write(_fetch.fetch(id, args.format, fallback=args.fallback))
             else:
-                print(_fetch.download(id, args.out, args.format))
+                print(_fetch.download(id, args.out, args.format, fallback=args.fallback))
         except BrokenPipeError:
             raise
         except (AlphaFoldError, OSError) as exc:
@@ -107,6 +107,13 @@ def _parser() -> argparse.ArgumentParser:
     )
     get.add_argument("-o", "--out", default=".", metavar="DIR", help="output directory (default: .)")
     get.add_argument("--stdout", action="store_true", help="write the decompressed text to standard output")
+    get.add_argument(
+        "--no-fallback",
+        dest="fallback",
+        action="store_false",
+        default=None,
+        help="do not fall back to EBI's per-file endpoint for accessions outside the bulk set",
+    )
     get.set_defaults(run=_get)
 
     locate = sub.add_parser("locate", help="show where an accession is stored: tar, offset, length")
